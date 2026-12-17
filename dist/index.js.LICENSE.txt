@@ -9,3 +9,13 @@ Dual licenced under the MIT license or GPLv3. See https://raw.github.com/Stuk/js
 JSZip uses the library pako released under the MIT license :
 https://github.com/nodeca/pako/blob/main/LICENSE
 */
+
+/**
+ * Decryption of BIFF8 workbooks protected with Office 97 RC4 encryption ([MS-XLS] 2.2.10, [MS-OFFCRYPTO] 2.3.6).
+ *
+ * Excel encrypts "write-protected" / read-only recommended workbooks with the fixed password "VelvetSweatshop"
+ * and opens them without asking; those are decrypted here. Other passwords, RC4 CryptoAPI and XOR obfuscation
+ * raise an error that says the workbook is encrypted.
+ *
+ * @license MIT
+ */

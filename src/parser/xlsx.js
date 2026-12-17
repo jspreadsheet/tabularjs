@@ -413,7 +413,7 @@ async function parseStyles(zip) {
 }
 
 // Convert XLSX style to CSS
-function styleToCSS(styleIndex, styles) {
+export function styleToCSS(styleIndex, styles) {
     if (!styleIndex || !styles.cellXfs[styleIndex]) return '';
 
     const xf = styles.cellXfs[styleIndex];
@@ -545,7 +545,7 @@ function getDrawingColor(colorNode) {
 }
 
 // Parse drawings/images/shapes for a worksheet
-async function parseDrawings(zip, sheetIndex) {
+export async function parseDrawings(zip, sheetIndex) {
     const drawingsFile = zip.file(`xl/drawings/drawing${sheetIndex}.xml`);
     if (!drawingsFile) return [];
 
@@ -1338,6 +1338,80 @@ async function parseHyperlinks(zip, sheetIndex, sheetParsed) {
     return hyperlinks;
 }
 
+/**
+ * Cell properties (number format, alignment, wrap) of a cell format (xf)
+ * Shared with the xlsb parser, which builds the same styles object
+ */
+export function xfCellProps(xf, styles) {
+    const cellProps = {};
+
+    // Extract number format
+    if (xf.numFmtId) {
+        const numFmtId = parseInt(xf.numFmtId);
+        let formatCode = null;
+
+        // Check for custom format in styles.numFmts
+        if (styles.numFmts[numFmtId]) {
+            formatCode = styles.numFmts[numFmtId];
+        } else {
+            // Built-in Excel number formats
+            const builtInFormats = {
+                1: '0',
+                2: '0.00',
+                3: '#,##0',
+                4: '#,##0.00',
+                9: '0%',
+                10: '0.00%',
+                11: '0.00E+00',
+                12: '# ?/?',
+                13: '# ??/??',
+                14: 'mm-dd-yy',
+                15: 'd-mmm-yy',
+                16: 'd-mmm',
+                17: 'mmm-yy',
+                18: 'h:mm AM/PM',
+                19: 'h:mm:ss AM/PM',
+                20: 'h:mm',
+                21: 'h:mm:ss',
+                22: 'm/d/yy h:mm',
+                37: '#,##0 ;(#,##0)',
+                38: '#,##0 ;[Red](#,##0)',
+                39: '#,##0.00;(#,##0.00)',
+                40: '#,##0.00;[Red](#,##0.00)',
+                45: 'mm:ss',
+                46: '[h]:mm:ss',
+                47: 'mmss.0',
+                48: '##0.0E+0',
+                49: '@',
+            };
+            formatCode = builtInFormats[numFmtId];
+        }
+
+        if (formatCode) {
+            // Decode HTML entities in format code
+            formatCode = formatCode
+                .replace(/&amp;/g, '&')
+                .replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>')
+                .replace(/&quot;/g, '"')
+                .replace(/&apos;/g, "'");
+            cellProps.format = formatCode;
+        }
+    }
+
+    // Extract alignment
+    if (xf.alignment) {
+        if (xf.alignment.horizontal) {
+            cellProps.align = xf.alignment.horizontal;
+        }
+        if (xf.alignment.wrapText) {
+            cellProps.wrap = true;
+        }
+    }
+
+    return cellProps;
+}
+
 // Parse worksheet
 async function parseWorksheet(zip, sheetPath, sheetIndex, sharedStrings, styles) {
     const file = zip.file(sheetPath);
@@ -1517,71 +1591,7 @@ async function parseWorksheet(zip, sheetPath, sheetIndex, sharedStrings, styles)
                 // Extract cell-level properties from style
                 const xf = styles.cellXfs[parseInt(styleIdx)];
                 if (xf) {
-                    const cellProps = {};
-
-                    // Extract number format
-                    if (xf.numFmtId) {
-                        const numFmtId = parseInt(xf.numFmtId);
-                        let formatCode = null;
-
-                        // Check for custom format in styles.numFmts
-                        if (styles.numFmts[numFmtId]) {
-                            formatCode = styles.numFmts[numFmtId];
-                        } else {
-                            // Built-in Excel number formats
-                            const builtInFormats = {
-                                1: '0',
-                                2: '0.00',
-                                3: '#,##0',
-                                4: '#,##0.00',
-                                9: '0%',
-                                10: '0.00%',
-                                11: '0.00E+00',
-                                12: '# ?/?',
-                                13: '# ??/??',
-                                14: 'mm-dd-yy',
-                                15: 'd-mmm-yy',
-                                16: 'd-mmm',
-                                17: 'mmm-yy',
-                                18: 'h:mm AM/PM',
-                                19: 'h:mm:ss AM/PM',
-                                20: 'h:mm',
-                                21: 'h:mm:ss',
-                                22: 'm/d/yy h:mm',
-                                37: '#,##0 ;(#,##0)',
-                                38: '#,##0 ;[Red](#,##0)',
-                                39: '#,##0.00;(#,##0.00)',
-                                40: '#,##0.00;[Red](#,##0.00)',
-                                45: 'mm:ss',
-                                46: '[h]:mm:ss',
-                                47: 'mmss.0',
-                                48: '##0.0E+0',
-                                49: '@',
-                            };
-                            formatCode = builtInFormats[numFmtId];
-                        }
-
-                        if (formatCode) {
-                            // Decode HTML entities in format code
-                            formatCode = formatCode
-                                .replace(/&amp;/g, '&')
-                                .replace(/&lt;/g, '<')
-                                .replace(/&gt;/g, '>')
-                                .replace(/&quot;/g, '"')
-                                .replace(/&apos;/g, "'");
-                            cellProps.format = formatCode;
-                        }
-                    }
-
-                    // Extract alignment
-                    if (xf.alignment) {
-                        if (xf.alignment.horizontal) {
-                            cellProps.align = xf.alignment.horizontal;
-                        }
-                        if (xf.alignment.wrapText) {
-                            cellProps.wrap = true;
-                        }
-                    }
+                    const cellProps = xfCellProps(xf, styles);
 
                     // Store cell properties if any exist
                     if (Object.keys(cellProps).length > 0) {
@@ -2100,6 +2110,129 @@ async function parseWorkbook(zip) {
     return { sheets, definedNames };
 }
 
+/**
+ * Assemble the workbook from parsed worksheets: border deduplication, one
+ * global style array, spreadsheet-level validations, hidden sheets.
+ * Shared with the xlsb parser, which produces the same worksheet objects.
+ * @param {Array<{sheet: {name: string, state?: string}, sheetData: Object}>} entries
+ * @param {Object} definedNames
+ */
+export function buildWorkbook(entries, definedNames) {
+    const worksheets = [];
+    const allValidations = []; // Collect validations (includes conditional formatting with action:'format')
+    const globalStyles = []; // Global style array
+    const styleMap = new Map(); // CSS string -> index
+
+    for (const { sheet, sheetData } of entries) {
+        const worksheet = {
+            worksheetName: sheet.name,
+            ...sheetData
+        };
+
+        // Apply border deduplication to prevent double borders between adjacent cells
+        // Track cells that should NOT have top/left borders
+        const cellsWithoutTopBorder = new Set();
+        const cellsWithoutLeftBorder = new Set();
+
+        if (worksheet.style) {
+            Object.keys(worksheet.style).forEach(cellRef => {
+                const cssString = worksheet.style[cellRef];
+
+                // Check if this cell has border-right or border-bottom
+                if (cssString.includes('border-right:')) {
+                    // Mark the cell to the right to not have border-left
+                    const coords = cellRefToCoords(cellRef);
+                    if (coords) {
+                        const rightCell = getCellNameFromCoords(coords.col + 1, coords.row);
+                        cellsWithoutLeftBorder.add(rightCell);
+                    }
+                }
+                if (cssString.includes('border-bottom:')) {
+                    // Mark the cell below to not have border-top
+                    const coords = cellRefToCoords(cellRef);
+                    if (coords) {
+                        const belowCell = getCellNameFromCoords(coords.col, coords.row + 1);
+                        cellsWithoutTopBorder.add(belowCell);
+                    }
+                }
+            });
+
+            // Now remove duplicate borders
+            Object.keys(worksheet.style).forEach(cellRef => {
+                let cssString = worksheet.style[cellRef];
+
+                // Remove border-top if this cell should not have one
+                if (cellsWithoutTopBorder.has(cellRef)) {
+                    cssString = cssString.replace(/border-top:\s*[^;]+;?\s*/g, '');
+                }
+
+                // Remove border-left if this cell should not have one
+                if (cellsWithoutLeftBorder.has(cellRef)) {
+                    cssString = cssString.replace(/border-left:\s*[^;]+;?\s*/g, '');
+                }
+
+                worksheet.style[cellRef] = cssString;
+            });
+        }
+
+        // Convert worksheet styles from CSS strings to global style indices
+        const worksheetStyleIndices = {};
+        if (worksheet.style) {
+            Object.keys(worksheet.style).forEach(cellRef => {
+                const cssString = worksheet.style[cellRef];
+
+                // Get or create style index
+                if (!styleMap.has(cssString)) {
+                    styleMap.set(cssString, globalStyles.length);
+                    globalStyles.push(cssString);
+                }
+
+                worksheetStyleIndices[cellRef] = styleMap.get(cssString);
+            });
+            worksheet.style = worksheetStyleIndices;
+        }
+
+        // Collect validations from this worksheet (includes conditional formatting)
+        if (worksheet.validations) {
+            // Add worksheet name to each validation/conditional formatting
+            worksheet.validations.forEach(validation => {
+                // Prefix the range with worksheet name if not already qualified
+                if (!validation.range.includes('!')) {
+                    validation.range = `${sheet.name}!${validation.range}`;
+                }
+                allValidations.push(validation);
+            });
+            delete worksheet.validations; // Remove from worksheet level
+        }
+
+        // Add worksheetState if sheet is hidden
+        if (sheet.state === 'hidden' || sheet.state === 'veryHidden') {
+            worksheet.worksheetState = 'hidden';
+        }
+
+        worksheets.push(worksheet);
+    }
+
+    const result = { worksheets };
+
+    // Add global style array if any styles exist
+    if (globalStyles.length > 0) {
+        result.style = globalStyles;
+    }
+
+    // Add defined names if any
+    if (Object.keys(definedNames).length > 0) {
+        result.definedNames = definedNames;
+    }
+
+    // Add validations at spreadsheet level if any (includes conditional formatting with action:'format')
+    if (allValidations.length > 0) {
+        result.validations = allValidations;
+    }
+
+    return result;
+}
+
 // Main XLSX parser
 /**
  * Parse XLSX file - works in both Browser and Node.js
@@ -2131,124 +2264,16 @@ export async function parseXLSX(input, options = {}) {
     const { sheets, definedNames } = await parseWorkbook(zip);
 
     // Parse each worksheet
-    const worksheets = [];
-    const allValidations = []; // Collect validations (includes conditional formatting with action:'format')
-    const globalStyles = []; // Global style array
-    const styleMap = new Map(); // CSS string -> index
-
+    const entries = [];
     for (let i = 0; i < sheets.length; i++) {
         const sheet = sheets[i];
         const sheetPath = `xl/worksheets/sheet${i + 1}.xml`;
         const sheetData = await parseWorksheet(zip, sheetPath, i + 1, sharedStrings, styles);
-
         if (sheetData) {
-            const worksheet = {
-                worksheetName: sheet.name,
-                ...sheetData
-            };
-
-            // Apply border deduplication to prevent double borders between adjacent cells
-            // Track cells that should NOT have top/left borders
-            const cellsWithoutTopBorder = new Set();
-            const cellsWithoutLeftBorder = new Set();
-
-            if (worksheet.style) {
-                Object.keys(worksheet.style).forEach(cellRef => {
-                    const cssString = worksheet.style[cellRef];
-
-                    // Check if this cell has border-right or border-bottom
-                    if (cssString.includes('border-right:')) {
-                        // Mark the cell to the right to not have border-left
-                        const coords = cellRefToCoords(cellRef);
-                        if (coords) {
-                            const rightCell = getCellNameFromCoords(coords.col + 1, coords.row);
-                            cellsWithoutLeftBorder.add(rightCell);
-                        }
-                    }
-                    if (cssString.includes('border-bottom:')) {
-                        // Mark the cell below to not have border-top
-                        const coords = cellRefToCoords(cellRef);
-                        if (coords) {
-                            const belowCell = getCellNameFromCoords(coords.col, coords.row + 1);
-                            cellsWithoutTopBorder.add(belowCell);
-                        }
-                    }
-                });
-
-                // Now remove duplicate borders
-                Object.keys(worksheet.style).forEach(cellRef => {
-                    let cssString = worksheet.style[cellRef];
-
-                    // Remove border-top if this cell should not have one
-                    if (cellsWithoutTopBorder.has(cellRef)) {
-                        cssString = cssString.replace(/border-top:\s*[^;]+;?\s*/g, '');
-                    }
-
-                    // Remove border-left if this cell should not have one
-                    if (cellsWithoutLeftBorder.has(cellRef)) {
-                        cssString = cssString.replace(/border-left:\s*[^;]+;?\s*/g, '');
-                    }
-
-                    worksheet.style[cellRef] = cssString;
-                });
-            }
-
-            // Convert worksheet styles from CSS strings to global style indices
-            const worksheetStyleIndices = {};
-            if (worksheet.style) {
-                Object.keys(worksheet.style).forEach(cellRef => {
-                    const cssString = worksheet.style[cellRef];
-
-                    // Get or create style index
-                    if (!styleMap.has(cssString)) {
-                        styleMap.set(cssString, globalStyles.length);
-                        globalStyles.push(cssString);
-                    }
-
-                    worksheetStyleIndices[cellRef] = styleMap.get(cssString);
-                });
-                worksheet.style = worksheetStyleIndices;
-            }
-
-            // Collect validations from this worksheet (includes conditional formatting)
-            if (worksheet.validations) {
-                // Add worksheet name to each validation/conditional formatting
-                worksheet.validations.forEach(validation => {
-                    // Prefix the range with worksheet name if not already qualified
-                    if (!validation.range.includes('!')) {
-                        validation.range = `${sheet.name}!${validation.range}`;
-                    }
-                    allValidations.push(validation);
-                });
-                delete worksheet.validations; // Remove from worksheet level
-            }
-
-            // Add worksheetState if sheet is hidden
-            if (sheet.state === 'hidden' || sheet.state === 'veryHidden') {
-                worksheet.worksheetState = 'hidden';
-            }
-
-            worksheets.push(worksheet);
+            entries.push({ sheet, sheetData });
         }
     }
 
-    const result = { worksheets };
-
-    // Add global style array if any styles exist
-    if (globalStyles.length > 0) {
-        result.style = globalStyles;
-    }
-
-    // Add defined names if any
-    if (Object.keys(definedNames).length > 0) {
-        result.definedNames = definedNames;
-    }
-
-    // Add validations at spreadsheet level if any (includes conditional formatting with action:'format')
-    if (allValidations.length > 0) {
-        result.validations = allValidations;
-    }
-
-    return result;
+    return buildWorkbook(entries, definedNames);
     }, input, options);
 }

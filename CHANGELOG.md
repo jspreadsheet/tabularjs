@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **XLSB (Excel Binary Workbook)**: `.xlsb` files are read with the same output as `.xlsx`: values, shared strings, formulas (shared and array formulas, references to other sheets, defined names, array constants, functions added after Excel 2007), styles (fonts, fills, borders, alignment, number formats), column widths, row heights, hidden rows, columns and sheets, merged cells, frozen panes, gridlines, hyperlinks, comments, data validations and sheet protection. Images and charts are read as for `.xlsx`. An `.xlsb` is recognized by its content, also when renamed. Theme colors use the RGB Excel stores, tint included. A formula that cannot be decoded keeps the value Excel calculated. Checked against workbooks saved by Excel in both formats, which give the same JSON. Conditional formatting is not read from `.xlsb` yet
+
+### Fixed
+- **Node.js 18 and 20 before 20.19**: `import tabularjs from 'tabularjs'` failed with "Cannot use import statement outside a module", because the Node entry (`src/index.js`) is ESM and the package has no `"type": "module"` (removed in 2.0 so the UMD `dist/index.js` keeps working with `require`). `src/` now carries its own `package.json` with `"type": "module"`; newer Node versions also stop printing the `MODULE_TYPELESS_PACKAGE_JSON` warning. `require('tabularjs')` needs Node 20.19+ or 22.12+ (require of ES modules)
+
 ### Changed
 - TypeScript definitions: the `encoding` option lists SYLK, which honours it since 2.2.0
 

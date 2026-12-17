@@ -75,7 +75,7 @@ export interface Worksheet {
     worksheetState?: 'hidden' | 'veryHidden';
     /** false when the sheet hides its gridlines */
     gridline?: boolean;
-    /** Images, charts and shapes (XLSX, ODS) */
+    /** Images, charts and shapes (XLSX, XLSB, ODS) */
     media?: any[];
     /** Format-specific metadata */
     meta?: Record<string, any>;

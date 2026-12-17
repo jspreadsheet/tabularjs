@@ -5,6 +5,7 @@
 
 import { parseXLS } from './parser/xls.js';
 import { parseXLSX } from './parser/xlsx.js';
+import { parseXLSB } from './parser/xlsb.js';
 import { parseODS } from './parser/ods.js';
 import { parseLotus } from './parser/lotus.js';
 import { parseCSVFile, parseCSVString } from './parser/csv.js';
@@ -121,7 +122,7 @@ export default async function parser(file, options = {}) {
  * Extensions dispatch() knows, mapped to a canonical format (aliases share a parser)
  */
 const FORMATS = {
-    xls: 'xls', xlsx: 'xlsx', ods: 'ods', numbers: 'numbers',
+    xls: 'xls', xlsx: 'xlsx', xlsb: 'xlsb', ods: 'ods', numbers: 'numbers',
     wks: 'wk1', wk1: 'wk1', wk3: 'wk1', wk4: 'wk1', '123': 'wk1',
     csv: 'csv', tsv: 'tsv', tab: 'tsv', txt: 'txt', xml: 'xml', dif: 'dif',
     slk: 'slk', sylk: 'slk', html: 'html', htm: 'html', dbf: 'dbf'
@@ -132,7 +133,7 @@ const FORMATS = {
  *
  * - options.extension is authoritative and never second-guessed.
  * - Otherwise the content is sniffed once. A container signature (OLE2, or a
- *   zip whose entries identify xlsx/ods/numbers) is unambiguous and beats the
+ *   zip whose entries identify xlsx/xlsb/ods/numbers) is unambiguous and beats the
  *   file extension, so a renamed .xlsx/.xls/.ods goes straight to its parser.
  * - Without such a signature the extension's parser runs; if it throws and
  *   the content looks like another format (CSV, HTML or XML Spreadsheet saved
@@ -229,6 +230,8 @@ function dispatch(ext, file, options) {
             return parseXLS(file, options);
         case 'xlsx':
             return parseXLSX(file, options);
+        case 'xlsb':
+            return parseXLSB(file, options);
         case 'ods':
             return parseODS(file, options);
         case 'numbers':
@@ -288,7 +291,7 @@ async function sniffFormat(buffer) {
         return { format: null, certain: false };
     }
 
-    // ZIP container: xlsx, ods or Apple Numbers
+    // ZIP container: xlsx, xlsb, ods or Apple Numbers
     if (buffer[0] === 0x50 && buffer[1] === 0x4B && (buffer[2] === 0x03 || buffer[2] === 0x05 || buffer[2] === 0x07)) {
         let format = null;
         try {
@@ -313,6 +316,10 @@ async function sniffFormat(buffer) {
  */
 async function detectZipFormat(zip) {
     const names = Object.keys(zip.files);
+    // Excel Binary Workbook: the xlsx package with BIFF12 parts
+    if (names.includes('xl/workbook.bin')) {
+        return 'xlsb';
+    }
     if (names.some((n) => n === '[Content_Types].xml' || n.startsWith('xl/'))) {
         return 'xlsx';
     }

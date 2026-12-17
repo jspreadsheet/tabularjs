@@ -813,7 +813,7 @@ const FUNCTION_ARG_COUNTS = {
 
 FUNCTION_ARG_COUNTS[221] = 0; // TODAY
 
-const ERRORS = { 0x00: '#NULL!', 0x07: '#DIV/0!', 0x0F: '#VALUE!', 0x17: '#REF!', 0x1D: '#NAME?', 0x24: '#NUM!', 0x2A: '#N/A' };
+const ERRORS = { 0x00: '#NULL!', 0x07: '#DIV/0!', 0x0F: '#VALUE!', 0x17: '#REF!', 0x1D: '#NAME?', 0x24: '#NUM!', 0x2A: '#N/A', 0x2B: '#GETTING_DATA' };
 
 // Built-in defined names (Lbl.fBuiltin): the name is a single character code
 const BUILTIN_NAMES = ['Consolidate_Area', 'Auto_Open', 'Auto_Close', 'Extract', 'Database', 'Criteria', 'Print_Area',
@@ -870,6 +870,28 @@ function formatLocRel(rowField, colField, cellContext) {
         colNum = colField & 0xFF;
         if (colNum & 0x80) colNum -= 0x100; // Sign-extend 8-bit offset
         if (cellContext) colNum = (colNum + cellContext.col + 0x100) % 0x100;
+    }
+
+    return formatColRef(colNum, !colRel) + formatRowRef(rowNum, !rowRel);
+}
+
+/**
+ * Decode a BIFF12 (xlsb) RgceLocRel operand (PtgRefN/PtgAreaN): the row is
+ * 32-bit and the column 14-bit; a relative part is a signed offset from the
+ * host cell (row: 32-bit, column: 14-bit two's complement)
+ */
+function formatLocRel12(rowField, colField, cellContext) {
+    const rowRel = (colField & 0x8000) !== 0;
+    const colRel = (colField & 0x4000) !== 0;
+    let rowNum = rowField;
+    let colNum = colField & 0x3FFF;
+
+    if (rowRel && cellContext) {
+        rowNum = ((rowNum | 0) + cellContext.row + 0x100000) % 0x100000;
+    }
+    if (colRel && cellContext) {
+        const delta = colNum & 0x2000 ? colNum - 0x4000 : colNum;
+        colNum = (delta + cellContext.col + 0x4000) % 0x4000;
     }
 
     return formatColRef(colNum, !colRel) + formatRowRef(rowNum, !rowRel);
@@ -939,6 +961,40 @@ function readArrayValue(extra, st) {
 }
 
 /**
+ * Read one constant of a BIFF12 (xlsb) PtgArray (SerAr in rgcb): a type byte,
+ * then a number (8 bytes), a string (16-bit length, UTF-16), a boolean
+ * (1 byte) or an error (4 bytes)
+ */
+function readArrayValue12(extra, st) {
+    const need = (n) => {
+        if (st.pos + n > extra.length) {
+            throw new PTGError('truncated array constant');
+        }
+    };
+    need(1);
+    const type = extra[st.pos];
+    st.pos++;
+    switch (type) {
+        case 0x00: { need(8); const v = readFloat64LE(extra, st.pos); st.pos += 8; return v.toString(); }
+        case 0x01: {
+            need(2);
+            const cch = readUInt16LE(extra, st.pos);
+            st.pos += 2;
+            need(cch * 2);
+            let s = '';
+            for (let i = 0; i < cch; i++) {
+                s += String.fromCharCode(readUInt16LE(extra, st.pos));
+                st.pos += 2;
+            }
+            return `"${s.replace(/"/g, '""')}"`;
+        }
+        case 0x02: { need(1); const v = extra[st.pos]; st.pos += 1; return v ? 'TRUE' : 'FALSE'; }
+        case 0x04: { need(4); const v = extra[st.pos]; st.pos += 4; return ERRORS[v] || '#N/A'; }
+        default: throw new PTGError(`unknown array constant type ${type}`);
+    }
+}
+
+/**
  * Decode BIFF PTG tokens to formula string
  * @param {Uint8Array} tokens - Binary formula tokens (rgce)
  * @param {boolean} debug - Enable debug logging
@@ -947,7 +1003,8 @@ function readArrayValue(extra, st) {
  * @param {number} cellContext.col - Target cell column (0-based)
  * @param {Object} [ctx] - Workbook context: sheets (names), externSheets [{supbook, first, last}],
  *     supbooks [{type: 'self'|'addin'|'external', name, sheetNames, externNames}], names [{name}],
- *     extra (Uint8Array, the RgbExtra after rgce, holding tArray constants)
+ *     extra (Uint8Array, the RgbExtra after rgce, holding tArray constants),
+ *     biff12 (true for xlsb: 32-bit rows, 4-byte name indexes, UTF-16 strings)
  * @returns {string} Formula string (without leading =)
  * @throws {PTGError} When the token stream cannot be decoded faithfully
  */
@@ -959,6 +1016,19 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
     const stack = [];
     const extraState = { pos: 0 };
     let pos = 0;
+
+    // Operand sizes: BIFF8 rows are 16-bit, BIFF12 (xlsb) rows are 32-bit
+    const b12 = !!(ctx && ctx.biff12);
+    const LOC = b12 ? 6 : 4;
+    const AREA = b12 ? 12 : 8;
+    const readRow = (p) => (b12 ? readUInt32LE(tokens, p) : readUInt16LE(tokens, p));
+    // [row, col] of a RgceLoc at p
+    const loc = (p) => [readRow(p), readUInt16LE(tokens, p + (b12 ? 4 : 2))];
+    // [r1, r2, c1, c2] of a RgceArea at p
+    const area = (p) => (b12
+        ? [readUInt32LE(tokens, p), readUInt32LE(tokens, p + 4), readUInt16LE(tokens, p + 8), readUInt16LE(tokens, p + 10)]
+        : [readUInt16LE(tokens, p), readUInt16LE(tokens, p + 2), readUInt16LE(tokens, p + 4), readUInt16LE(tokens, p + 6)]);
+    const locRel = b12 ? formatLocRel12 : formatLocRel;
 
     const need = (n) => {
         if (pos + n > tokens.length) {
@@ -997,21 +1067,32 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
             // Operand / function tokens: bits 5-6 are the class (reference / value / array), bits 0-4 the type
             const base = rawToken & 0x1F;
             switch (base) {
-                case 0x00: { // tArray: 7 unused bytes, the constants are in RgbExtra
-                    need(7);
-                    pos += 7;
+                case 0x00: { // tArray: unused bytes, the constants are in RgbExtra
+                    need(b12 ? 14 : 7);
+                    pos += b12 ? 14 : 7;
                     const extra = ctx && ctx.extra;
-                    if (!extra || extraState.pos + 3 > extra.length) {
+                    const header = b12 ? 8 : 3;
+                    if (!extra || extraState.pos + header > extra.length) {
                         throw new PTGError('array constant without RgbExtra');
                     }
-                    const cols = extra[extraState.pos] + 1;
-                    const rows = readUInt16LE(extra, extraState.pos + 1) + 1;
-                    extraState.pos += 3;
+                    let rows, cols;
+                    if (b12) {
+                        rows = readUInt32LE(extra, extraState.pos);
+                        cols = readUInt32LE(extra, extraState.pos + 4);
+                    } else {
+                        cols = extra[extraState.pos] + 1;
+                        rows = readUInt16LE(extra, extraState.pos + 1) + 1;
+                    }
+                    extraState.pos += header;
+                    if (rows * cols > extra.length) {
+                        throw new PTGError('array constant larger than RgbExtra');
+                    }
+                    const read = b12 ? readArrayValue12 : readArrayValue;
                     const lines = [];
                     for (let r = 0; r < rows; r++) {
                         const vals = [];
                         for (let c = 0; c < cols; c++) {
-                            vals.push(readArrayValue(extra, extraState));
+                            vals.push(read(extra, extraState));
                         }
                         lines.push(vals.join(','));
                     }
@@ -1049,9 +1130,9 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
                     }
                     break;
                 }
-                case 0x03: { // tName: defined name index (1-based) + 2 unused bytes
+                case 0x03: { // tName: defined name index (1-based); BIFF8: 16-bit + 2 unused bytes, BIFF12: 32-bit
                     need(4);
-                    const idx = readUInt16LE(tokens, pos);
+                    const idx = b12 ? readUInt32LE(tokens, pos) : readUInt16LE(tokens, pos);
                     pos += 4;
                     const name = ctx && ctx.names && ctx.names[idx - 1];
                     if (!name) {
@@ -1061,17 +1142,25 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
                     break;
                 }
                 case 0x04: // tRef
-                    need(4);
-                    stack.push(formatLoc(readUInt16LE(tokens, pos), readUInt16LE(tokens, pos + 2)));
-                    pos += 4;
+                    need(LOC);
+                    stack.push(formatLoc(...loc(pos)));
+                    pos += LOC;
                     break;
-                case 0x05: // tArea
-                    need(8);
-                    stack.push(`${formatLoc(readUInt16LE(tokens, pos), readUInt16LE(tokens, pos + 4))}:` +
-                        `${formatLoc(readUInt16LE(tokens, pos + 2), readUInt16LE(tokens, pos + 6))}`);
-                    pos += 8;
+                case 0x05: { // tArea
+                    need(AREA);
+                    const [r1, r2, c1, c2] = area(pos);
+                    stack.push(`${formatLoc(r1, c1)}:${formatLoc(r2, c2)}`);
+                    pos += AREA;
                     break;
+                }
                 case 0x06: // tMemArea: 4 unused bytes + cce; the sub-expression tokens follow and are decoded normally
+                    need(6);
+                    pos += 6;
+                    if (b12 && ctx && ctx.extra && extraState.pos + 4 <= ctx.extra.length) {
+                        // Its PtgExtraMem (count + rectangles) sits in rgcb before any later array constant
+                        extraState.pos += 4 + readUInt32LE(ctx.extra, extraState.pos) * 16;
+                    }
+                    break;
                 case 0x07: // tMemErr
                 case 0x08: // tMemNoMem
                     need(6);
@@ -1084,30 +1173,31 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
                     pos += 2;
                     break;
                 case 0x0A: // tRefErr
-                    need(4);
-                    pos += 4;
+                    need(LOC);
+                    pos += LOC;
                     stack.push('#REF!');
                     break;
                 case 0x0B: // tAreaErr
-                    need(8);
-                    pos += 8;
+                    need(AREA);
+                    pos += AREA;
                     stack.push('#REF!');
                     break;
                 case 0x0C: // tRefN: relative to the host cell (shared formulas)
-                    need(4);
-                    stack.push(formatLocRel(readUInt16LE(tokens, pos), readUInt16LE(tokens, pos + 2), cellContext));
-                    pos += 4;
+                    need(LOC);
+                    stack.push(locRel(...loc(pos), cellContext));
+                    pos += LOC;
                     break;
-                case 0x0D: // tAreaN
-                    need(8);
-                    stack.push(`${formatLocRel(readUInt16LE(tokens, pos), readUInt16LE(tokens, pos + 4), cellContext)}:` +
-                        `${formatLocRel(readUInt16LE(tokens, pos + 2), readUInt16LE(tokens, pos + 6), cellContext)}`);
-                    pos += 8;
+                case 0x0D: { // tAreaN
+                    need(AREA);
+                    const [r1, r2, c1, c2] = area(pos);
+                    stack.push(`${locRel(r1, c1, cellContext)}:${locRel(r2, c2, cellContext)}`);
+                    pos += AREA;
                     break;
-                case 0x19: { // tNameX: ixti + external name index (1-based) + 2 unused bytes
+                }
+                case 0x19: { // tNameX: ixti + external name index (1-based); BIFF8: 16-bit + 2 unused bytes, BIFF12: 32-bit
                     need(6);
                     const ixti = readUInt16LE(tokens, pos);
-                    const idx = readUInt16LE(tokens, pos + 2);
+                    const idx = b12 ? readUInt32LE(tokens, pos + 2) : readUInt16LE(tokens, pos + 2);
                     pos += 6;
                     const xti = ctx && ctx.externSheets && ctx.externSheets[ixti];
                     const book = xti && ctx.supbooks && ctx.supbooks[xti.supbook];
@@ -1127,38 +1217,34 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
                     break;
                 }
                 case 0x1A: { // tRef3d: ixti + RgceLoc (RgceLocRel inside shared formulas)
-                    need(6);
+                    need(2 + LOC);
                     const prefix = sheetPrefix(readUInt16LE(tokens, pos), ctx);
-                    const row = readUInt16LE(tokens, pos + 2);
-                    const col = readUInt16LE(tokens, pos + 4);
-                    pos += 6;
-                    const ref = cellContext ? formatLocRel(row, col, cellContext) : formatLoc(row, col);
+                    const [row, col] = loc(pos + 2);
+                    pos += 2 + LOC;
+                    const ref = cellContext ? locRel(row, col, cellContext) : formatLoc(row, col);
                     stack.push(prefix === null ? '#REF!' : prefix + ref);
                     break;
                 }
                 case 0x1B: { // tArea3d
-                    need(10);
+                    need(2 + AREA);
                     const prefix = sheetPrefix(readUInt16LE(tokens, pos), ctx);
-                    const r1 = readUInt16LE(tokens, pos + 2);
-                    const r2 = readUInt16LE(tokens, pos + 4);
-                    const c1 = readUInt16LE(tokens, pos + 6);
-                    const c2 = readUInt16LE(tokens, pos + 8);
-                    pos += 10;
-                    const f = cellContext ? (r, c) => formatLocRel(r, c, cellContext) : formatLoc;
+                    const [r1, r2, c1, c2] = area(pos + 2);
+                    pos += 2 + AREA;
+                    const f = cellContext ? (r, c) => locRel(r, c, cellContext) : formatLoc;
                     stack.push(prefix === null ? '#REF!' : `${prefix}${f(r1, c1)}:${f(r2, c2)}`);
                     break;
                 }
                 case 0x1C: { // tRefErr3d
-                    need(6);
+                    need(2 + LOC);
                     const prefix = sheetPrefix(readUInt16LE(tokens, pos), ctx);
-                    pos += 6;
+                    pos += 2 + LOC;
                     stack.push((prefix || '') + '#REF!');
                     break;
                 }
                 case 0x1D: { // tAreaErr3d
-                    need(10);
+                    need(2 + AREA);
                     const prefix = sheetPrefix(readUInt16LE(tokens, pos), ctx);
-                    pos += 10;
+                    pos += 2 + AREA;
                     stack.push((prefix || '') + '#REF!');
                     break;
                 }
@@ -1193,10 +1279,16 @@ export function decodePTG(tokens, debug = false, cellContext = null, ctx = null)
             case 0x14: stack.push(`${pop()}%`); break;
             case 0x15: stack.push(`(${pop()})`); break;
             case 0x16: stack.push(''); break; // missing argument
-            case 0x17: { // tStr: ShortXLUnicodeString (cch, flags, chars)
+            case 0x17: { // tStr: BIFF8 ShortXLUnicodeString (cch, flags, chars); BIFF12 16-bit cch + UTF-16
                 need(2);
-                const strLen = tokens[pos];
-                const isUnicode = tokens[pos + 1] & 0x01;
+                let strLen, isUnicode;
+                if (b12) {
+                    strLen = readUInt16LE(tokens, pos);
+                    isUnicode = 1;
+                } else {
+                    strLen = tokens[pos];
+                    isUnicode = tokens[pos + 1] & 0x01;
+                }
                 pos += 2;
                 need(strLen * (isUnicode ? 2 : 1));
                 let str = '';

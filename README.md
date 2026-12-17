@@ -26,6 +26,7 @@ A professional JavaScript library for converting spreadsheet files to JSON forma
 |----------------------|----------------------------------------|-------------------------------------------------|
 | Excel 97-2003        | `.xls`                                 | ✅ Formulas, ✅ Styles, ✅ Merged cells            |
 | Excel 2007+          | `.xlsx`                                | ✅ Formulas, ✅ Styles, ✅ Merged cells            |
+| Excel Binary         | `.xlsb`                                | ✅ Formulas, ✅ Styles, ✅ Merged cells            |
 | OpenDocument         | `.ods`                                 | ✅ Formulas, ✅ Styles, ✅ Merged cells            |
 | Lotus 1-2-3          | `.wks`, `.wk1`, `.wk3`, `.wk4`, `.123` | ✅ Data                                          |
 | CSV                  | `.csv`                                 | ✅ Data                                          |
@@ -209,6 +210,7 @@ export default {
 |-------------|-----------------|---------------------------------------------|
 | XLS         | ✅ Full          | Decoded from BIFF PTG tokens                |
 | XLSX        | ✅ Full          | Native formula strings                      |
+| XLSB        | ✅ Full          | Decoded from BIFF12 PTG tokens              |
 | ODS         | ✅ Full          | Native formula strings                      |
 | XML 2003    | ✅ Full          | Formula attribute                           |
 | SYLK        | ✅ Full          | E parameter                                 |
